@@ -1,4 +1,5 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
+import { useTranslation } from "react-i18next";
 import { FiInfo } from "react-icons/fi";
 import useSWR from "swr";
 import { baseUrl } from "@/api/baseUrl";
@@ -44,18 +45,38 @@ export default function SuppressedFpCard({
   onOpenRecording,
   onOpenInCorrections,
 }: SuppressedFpCardProps) {
+  const { t } = useTranslation(["common"]);
   const { data: config } = useSWR<FrigateConfig>("config");
   const is24Hour = use24HourTime(config);
-  const [imgFailed, setImgFailed] = useState(false);
 
-  const stillUrl =
-    item.example_id && item.has_still
-      ? `${baseUrl}api/secondlook/save_and_review/${encodeURIComponent(item.example_id)}/still.jpg`
-      : null;
+  const imageCandidates = useMemo(() => {
+    const urls: string[] = [];
+    if (item.example_id && item.has_still) {
+      urls.push(
+        `${baseUrl}api/secondlook/save_and_review/${encodeURIComponent(item.example_id)}/still.jpg`,
+      );
+    }
+    if (item.camera && Number.isFinite(item.start_time)) {
+      urls.push(
+        `${baseUrl}api/${encodeURIComponent(item.camera)}/recordings/${item.start_time}/snapshot.jpg?height=360`,
+      );
+    }
+    return urls;
+  }, [item.example_id, item.has_still, item.camera, item.start_time]);
+
+  const [imgIdx, setImgIdx] = useState(0);
+  useEffect(() => {
+    setImgIdx(0);
+  }, [imageCandidates]);
+
+  const activeThumbUrl =
+    imgIdx < imageCandidates.length ? imageCandidates[imgIdx] : null;
 
   const formattedShortDate = useFormattedTimestamp(
     item.start_time,
-    is24Hour ? "%b %-d, %H:%M" : "%b %-d, %-I:%M %p",
+    is24Hour
+      ? t("time.formattedTimestampMonthDayHourMinute.24hour", { ns: "common" })
+      : t("time.formattedTimestampMonthDayHourMinute.12hour", { ns: "common" }),
     config?.ui?.timezone,
   );
 
@@ -83,13 +104,13 @@ export default function SuppressedFpCard({
         }}
         className="relative aspect-video cursor-pointer overflow-hidden bg-muted"
       >
-        {stillUrl && !imgFailed ? (
+        {activeThumbUrl ? (
           <img
-            src={stillUrl}
+            src={activeThumbUrl}
             alt={`Auto-suppressed ${item.label} on ${item.camera}`}
             className="size-full object-cover"
             loading="lazy"
-            onError={() => setImgFailed(true)}
+            onError={() => setImgIdx((prev) => prev + 1)}
           />
         ) : (
           <div className="flex size-full flex-col items-center justify-center gap-1.5 bg-muted/80 px-4 text-center text-xs text-muted-foreground">

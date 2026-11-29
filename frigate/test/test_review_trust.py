@@ -920,6 +920,85 @@ class TestReviewTrustAPI(unittest.TestCase):
         self.assertAlmostEqual(rows[0]["tracking_ms"], 0.0)
         self.assertAlmostEqual(rows[0]["zone_delay_ms"], 0.0)
 
+    def test_suppressed_fp_links_still_for_false_positive_and_misclass_examples(
+        self,
+    ) -> None:
+        end_ts = 1_700_000_000.0
+        t = end_ts - 600.0
+
+        # Track 1: pure suppressed FP deposited as kind='false_positive'
+        self._insert_sl_analysis(
+            track_id="fp-track-1",
+            event_id=None,
+            camera="front_door",
+            label="person",
+            end_time=t,
+            live="false_positive",
+            live_outcome="fp_suppressed",
+        )
+        # Track 2: suppressed FP that Secondlook saw as another class -> deposited as kind='misclass'
+        self._insert_sl_analysis(
+            track_id="fp-track-2",
+            event_id=None,
+            camera="front_door",
+            label="person",
+            end_time=t + 10.0,
+            live="misclass",
+            live_outcome="fp_suppressed",
+            misclass_label="chair",
+        )
+        with self.sl_store._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO examples (
+                    id, track_id, camera, kind, label, still_path, created_at, frame_time
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    "ex-fp-1",
+                    "fp-track-1",
+                    "front_door",
+                    "false_positive",
+                    "person",
+                    "/tmp/ex-fp-1.jpg",
+                    t,
+                    t - 1.0,
+                ),
+            )
+            conn.execute(
+                """
+                INSERT INTO examples (
+                    id, track_id, camera, kind, label, misclass_label, still_path, created_at, frame_time
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    "ex-mc-2",
+                    "fp-track-2",
+                    "front_door",
+                    "misclass",
+                    "person",
+                    "chair",
+                    "/tmp/ex-mc-2.jpg",
+                    t + 10.0,
+                    t + 9.0,
+                ),
+            )
+            conn.commit()
+
+        resp = self.client.get(
+            "/review/overview", params={"severity": "detection", "end_time": end_ts}
+        )
+        self.assertEqual(resp.status_code, 200)
+        items_by_track = {
+            item["track_id"]: item for item in resp.json()["suppressed_fp_items"]
+        }
+        self.assertIn("fp-track-1", items_by_track)
+        self.assertIn("fp-track-2", items_by_track)
+        self.assertEqual(items_by_track["fp-track-1"]["example_id"], "ex-fp-1")
+        self.assertTrue(items_by_track["fp-track-1"]["has_still"])
+        self.assertEqual(items_by_track["fp-track-2"]["example_id"], "ex-mc-2")
+        self.assertTrue(items_by_track["fp-track-2"]["has_still"])
+
 
 class TestReverseNorfair(unittest.TestCase):
     def test_ring_buffer_sampling_and_reverse_order(self) -> None:

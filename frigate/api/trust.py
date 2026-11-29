@@ -297,49 +297,43 @@ def _query_secondlook_analyses(
                     if r["live_outcome"] == "fp_suppressed"
                 ]
                 if suppressed_tracks:
-                    ex_clauses = [
-                        "kind = 'false_positive'",
-                        f"camera IN ({','.join('?' * len(cameras))})",
-                        "COALESCE(frame_time, created_at) >= ?",
-                        "COALESCE(frame_time, created_at) < ?",
-                    ]
-                    ex_params: list[Any] = [
-                        *cameras,
-                        window_start - pad,
-                        window_end + pad,
-                    ]
-                    ex_rows = conn.execute(
-                        "SELECT id, camera, track_id, frame_time, still_path, "
-                        "zones, mark, created_at "
-                        f"FROM examples WHERE {' AND '.join(ex_clauses)} "
-                        "ORDER BY created_at DESC",
-                        ex_params,
-                    ).fetchall()
-                    for ex in ex_rows:
-                        key = (str(ex["camera"]), str(ex["track_id"]))
-                        if key not in examples_by_track:
-                            raw_zones = ex["zones"]
-                            parsed_zones: list[str] = []
-                            if raw_zones:
-                                try:
-                                    import json as _json
+                    track_ids = list({tid for _, tid in suppressed_tracks})
+                    for i in range(0, len(track_ids), 500):
+                        chunk = track_ids[i : i + 500]
+                        ex_rows = conn.execute(
+                            "SELECT id, camera, track_id, kind, frame_time, "
+                            "still_path, zones, mark, created_at "
+                            "FROM examples "
+                            f"WHERE track_id IN ({','.join('?' * len(chunk))}) "
+                            "ORDER BY CASE WHEN kind = 'false_positive' THEN 0 ELSE 1 END, "
+                            "created_at DESC",
+                            chunk,
+                        ).fetchall()
+                        for ex in ex_rows:
+                            key = (str(ex["camera"]), str(ex["track_id"]))
+                            if key not in examples_by_track:
+                                raw_zones = ex["zones"]
+                                parsed_zones: list[str] = []
+                                if raw_zones:
+                                    try:
+                                        import json as _json
 
-                                    z = _json.loads(raw_zones)
-                                    if isinstance(z, list):
-                                        parsed_zones = [str(v) for v in z]
-                                except (ValueError, TypeError):
-                                    pass
-                            examples_by_track[key] = {
-                                "example_id": str(ex["id"]),
-                                "frame_time": (
-                                    float(ex["frame_time"])
-                                    if ex["frame_time"] is not None
-                                    else None
-                                ),
-                                "has_still": bool(ex["still_path"]),
-                                "zones": parsed_zones,
-                                "mark": ex["mark"],
-                            }
+                                        z = _json.loads(raw_zones)
+                                        if isinstance(z, list):
+                                            parsed_zones = [str(v) for v in z]
+                                    except (ValueError, TypeError):
+                                        pass
+                                examples_by_track[key] = {
+                                    "example_id": str(ex["id"]),
+                                    "frame_time": (
+                                        float(ex["frame_time"])
+                                        if ex["frame_time"] is not None
+                                        else None
+                                    ),
+                                    "has_still": bool(ex["still_path"]),
+                                    "zones": parsed_zones,
+                                    "mark": ex["mark"],
+                                }
     except sqlite3.Error:
         logger.debug("Secondlook analyses lookup failed", exc_info=True)
         return by_event_id, suppressed_fp_items
