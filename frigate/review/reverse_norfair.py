@@ -55,8 +55,8 @@ class CameraFrameRingBuffer:
     def __init__(
         self,
         *,
-        max_frames: int = 20,
-        min_interval: float = 0.25,
+        max_frames: int = 30,
+        min_interval: float = 0.10,
     ) -> None:
         self.max_frames = max(2, int(max_frames))
         self.min_interval = max(0.0, float(min_interval))
