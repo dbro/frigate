@@ -117,7 +117,7 @@ class SecondlookProcessor(DeferredRealtimeProcessorApi):
         # Reverse Norfair state: low-memory per-camera frame ring + low-priority
         # backward-tracking queue that always yields to live Secondlook tasks.
         self._frame_ring = CameraFrameRingBuffer(
-            max_frames=30, min_interval=0.18, jpeg_quality=75
+            max_frames=20, min_interval=0.25
         )
         self._track_seeds: OrderedDict[str, dict[str, Any]] = OrderedDict()
         self._seed_lock = threading.Lock()

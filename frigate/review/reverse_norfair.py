@@ -23,7 +23,7 @@ import numpy as np
 from norfair import Detection, OptimizedKalmanFilterFactory, Tracker
 
 from frigate.track.norfair_tracker import frigate_distance
-from frigate.util.image import calculate_region
+from frigate.util.image import calculate_region, yuv_region_2_rgb
 
 logger = logging.getLogger(__name__)
 
@@ -45,28 +45,27 @@ class ReverseNorfairResult:
 
 
 class CameraFrameRingBuffer:
-    """Thread-safe per-camera bounded ring buffer of JPEG-compressed detect frames.
+    """Thread-safe per-camera bounded ring buffer of raw detect frames.
 
-    Stores at most ``max_frames`` frames per camera sampled no faster than
-    ``min_interval`` seconds (default ~5.5 fps -> ~6s lookback at ~1 MB RAM/cam).
+    Stores at most ``max_frames`` raw YUV I420 (or RGB) frame copies per camera
+    sampled no faster than ``min_interval`` seconds (default 4 fps -> 5s lookback)
+    with zero JPEG encoding or full-frame color conversion CPU overhead.
     """
 
     def __init__(
         self,
         *,
-        max_frames: int = 30,
-        min_interval: float = 0.18,
-        jpeg_quality: int = 75,
+        max_frames: int = 20,
+        min_interval: float = 0.25,
     ) -> None:
         self.max_frames = max(2, int(max_frames))
         self.min_interval = max(0.0, float(min_interval))
-        self.jpeg_quality = int(jpeg_quality)
         self._lock = threading.Lock()
-        self._buffers: dict[str, deque[tuple[float, bytes, int, int]]] = {}
+        self._buffers: dict[str, deque[tuple[float, np.ndarray, int, int]]] = {}
         self._last_time: dict[str, float] = {}
 
     def push_yuv(self, camera: str, frame_time: float, yuv_frame: np.ndarray) -> bool:
-        """Compress and append a YUV I420 frame if ``min_interval`` has elapsed."""
+        """Copy and append a raw YUV I420 frame if ``min_interval`` has elapsed."""
         ts = float(frame_time)
         with self._lock:
             prev = self._last_time.get(camera)
@@ -74,31 +73,23 @@ class CameraFrameRingBuffer:
                 return False
             self._last_time[camera] = ts
 
-        try:
-            bgr = cv2.cvtColor(yuv_frame, cv2.COLOR_YUV2BGR_I420)
-            height, width = bgr.shape[:2]
-            ok, encoded = cv2.imencode(
-                ".jpg",
-                bgr,
-                [int(cv2.IMWRITE_JPEG_QUALITY), self.jpeg_quality],
-            )
-            if not ok:
-                return False
-            jpeg_bytes = encoded.tobytes()
-        except Exception:
-            logger.debug("Reverse Norfair frame buffer encode failed", exc_info=True)
+        if yuv_frame.ndim != 2 or yuv_frame.shape[0] < 3 or yuv_frame.shape[1] < 2:
             return False
+
+        width = int(yuv_frame.shape[1])
+        height = int((yuv_frame.shape[0] * 2) // 3)
+        frame_copy = yuv_frame.copy()
 
         with self._lock:
             buf = self._buffers.get(camera)
             if buf is None:
                 buf = deque(maxlen=self.max_frames)
                 self._buffers[camera] = buf
-            buf.append((ts, jpeg_bytes, width, height))
+            buf.append((ts, frame_copy, width, height))
         return True
 
     def push_rgb(self, camera: str, frame_time: float, rgb_frame: np.ndarray) -> bool:
-        """Compress and append an RGB frame (primarily for testing/non-YUV callers)."""
+        """Copy and append a raw RGB frame (primarily for testing/non-YUV callers)."""
         ts = float(frame_time)
         with self._lock:
             prev = self._last_time.get(camera)
@@ -106,27 +97,18 @@ class CameraFrameRingBuffer:
                 return False
             self._last_time[camera] = ts
 
-        try:
-            bgr = cv2.cvtColor(rgb_frame, cv2.COLOR_RGB2BGR)
-            height, width = bgr.shape[:2]
-            ok, encoded = cv2.imencode(
-                ".jpg",
-                bgr,
-                [int(cv2.IMWRITE_JPEG_QUALITY), self.jpeg_quality],
-            )
-            if not ok:
-                return False
-            jpeg_bytes = encoded.tobytes()
-        except Exception:
-            logger.debug("Reverse Norfair RGB frame encode failed", exc_info=True)
+        if rgb_frame.ndim != 3:
             return False
+
+        height, width = int(rgb_frame.shape[0]), int(rgb_frame.shape[1])
+        frame_copy = rgb_frame.copy()
 
         with self._lock:
             buf = self._buffers.get(camera)
             if buf is None:
                 buf = deque(maxlen=self.max_frames)
                 self._buffers[camera] = buf
-            buf.append((ts, jpeg_bytes, width, height))
+            buf.append((ts, frame_copy, width, height))
         return True
 
     def snapshot_before(
@@ -134,8 +116,8 @@ class CameraFrameRingBuffer:
         camera: str,
         before_time: float,
         *,
-        lookback_sec: float = 6.0,
-    ) -> list[tuple[float, bytes, int, int]]:
+        lookback_sec: float = 5.5,
+    ) -> list[tuple[float, np.ndarray, int, int]]:
         """Return buffered frames strictly before ``before_time``, newest first."""
         cutoff = float(before_time) - max(0.1, float(lookback_sec))
         with self._lock:
@@ -188,6 +170,35 @@ def _crop_rgb_for_box(
         return None
     crop = rgb_frame[ry1:ry2, rx1:rx2]
     if crop.size == 0:
+        return None
+    return np.ascontiguousarray(crop), (rx1, ry1, rx2, ry2)
+
+
+def _crop_yuv_for_box(
+    yuv_frame: np.ndarray,
+    width: int,
+    height: int,
+    box: list[int],
+    *,
+    input_size: int = 640,
+    context_scale: float = 2.5,
+) -> tuple[np.ndarray, tuple[int, int, int, int]] | None:
+    """Convert only the cropped region around ``box`` from YUV I420 to RGB."""
+    xmin, ymin, xmax, ymax = box
+    region = calculate_region(
+        (height, width),
+        xmin,
+        ymin,
+        xmax,
+        ymax,
+        input_size,
+        context_scale,
+    )
+    rx1, ry1, rx2, ry2 = (int(v) for v in region)
+    if rx2 - rx1 < 4 or ry2 - ry1 < 4:
+        return None
+    crop = yuv_region_2_rgb(yuv_frame, (rx1, ry1, rx2, ry2))
+    if crop is None or crop.size == 0:
         return None
     return np.ascontiguousarray(crop), (rx1, ry1, rx2, ry2)
 
@@ -293,21 +304,31 @@ def run_reverse_norfair(
 
         pred_box = _estimate_to_box(target.estimate, width, height)
 
-        if isinstance(frame_payload, (bytes, bytearray)):
-            buf = np.frombuffer(frame_payload, dtype=np.uint8)
-            bgr = cv2.imdecode(buf, cv2.IMREAD_COLOR)
-            if bgr is None:
-                continue
-            rgb_frame = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
+        if isinstance(frame_payload, np.ndarray) and frame_payload.ndim == 2:
+            crop_res = _crop_yuv_for_box(
+                frame_payload,
+                width,
+                height,
+                pred_box,
+                input_size=input_size,
+                context_scale=context_scale,
+            )
         else:
-            rgb_frame = frame_payload
+            if isinstance(frame_payload, (bytes, bytearray)):
+                buf = np.frombuffer(frame_payload, dtype=np.uint8)
+                bgr = cv2.imdecode(buf, cv2.IMREAD_COLOR)
+                if bgr is None:
+                    continue
+                rgb_frame = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
+            else:
+                rgb_frame = frame_payload
 
-        crop_res = _crop_rgb_for_box(
-            rgb_frame,
-            pred_box,
-            input_size=input_size,
-            context_scale=context_scale,
-        )
+            crop_res = _crop_rgb_for_box(
+                rgb_frame,
+                pred_box,
+                input_size=input_size,
+                context_scale=context_scale,
+            )
         if crop_res is None:
             continue
         rgb_crop, (rx1, ry1, rx2, ry2) = crop_res
