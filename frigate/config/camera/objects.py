@@ -139,6 +139,11 @@ class ObjectConfig(FrigateBaseModel):
         title="Objects to track",
         description="List of object labels to track for all cameras; can be overridden per-camera.",
     )
+    track_class_groups: list[list[str]] = Field(
+        default_factory=list,
+        title="Track class groups",
+        description="Groups of mutually exclusive labels (e.g. [['dog', 'cat']]) that Norfair tracks together as one object to prevent class flickering from splitting tracks. The reported label is chosen by cumulative detection score.",
+    )
     filters: dict[str, FilterConfig] = Field(
         default_factory=dict,
         title="Object filters",

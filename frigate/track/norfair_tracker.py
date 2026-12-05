@@ -228,6 +228,52 @@ class NorfairTracker(ObjectTracker):
                 self.camera_config, self.ptz_metrics
             )
 
+        # Optional superclass tracking groups (e.g. [["dog", "cat"]]) so Norfair
+        # tracks mutually exclusive classes as one object while resolving the
+        # reported label via score-weighted voting.
+        self._track_group_by_label: dict[str, str] = {}
+        raw_groups = getattr(self.camera_config.objects, "track_class_groups", None) or []
+        for idx, group in enumerate(raw_groups):
+            cleaned = [str(lbl).strip() for lbl in group if str(lbl).strip()]
+            if len(cleaned) < 2:
+                continue
+            group_key = f"__group__:{idx}"
+            for lbl in cleaned:
+                self._track_group_by_label[lbl] = group_key
+        # track_id -> {label: (cumulative_score, max_score)}
+        self._track_label_votes: dict[str, dict[str, tuple[float, float]]] = {}
+
+    def _resolve_track_label(
+        self,
+        track_id: str,
+        det_label: str,
+        det_score: float,
+        past_detections: list[Any] | None = None,
+    ) -> str:
+        """Resolve the reported class label for a track using cumulative score voting."""
+        if det_label not in self._track_group_by_label:
+            return det_label
+
+        votes = self._track_label_votes.get(track_id)
+        if votes is None:
+            votes = {}
+            self._track_label_votes[track_id] = votes
+            if past_detections:
+                for pd in past_detections:
+                    pd_data = getattr(pd, "data", None) or {}
+                    pl = pd_data.get("label")
+                    ps = float(pd_data.get("score") or 0.0)
+                    if pl:
+                        cum, mx = votes.get(pl, (0.0, 0.0))
+                        votes[pl] = (cum + ps, max(mx, ps))
+            if not votes:
+                votes[det_label] = (det_score, det_score)
+        else:
+            cum, mx = votes.get(det_label, (0.0, 0.0))
+            votes[det_label] = (cum + det_score, max(mx, det_score))
+
+        return max(votes.items(), key=lambda kv: (kv[1][0], kv[1][1]))[0]
+
     def _create_tracker(self, obj_type: str, tracker_config: dict[str, Any]) -> Tracker:
         """Helper function to create a tracker with given configuration."""
         tracker_params = {
@@ -336,13 +382,16 @@ class NorfairTracker(ObjectTracker):
             )
             is not None
         ):
-            tracker = self.get_tracker(obj["label"])
+            tracker = self.get_tracker(
+                self._track_group_by_label.get(obj["label"], obj["label"])
+            )
             tracker.tracked_objects = [
                 o
                 for o in tracker.tracked_objects
                 if str(o.global_id) != track_id and o.hit_counter < 0
             ]
 
+        self._track_label_votes.pop(track_id, None)
         del self.track_id_map[track_id]
 
     # tracks the current position of the object based on the last N bounding boxes
@@ -539,8 +588,9 @@ class NorfairTracker(ObjectTracker):
             )
         for obj in detections:
             label = obj[0]
-            if label not in detections_by_type:
-                detections_by_type[label] = []
+            track_label = self._track_group_by_label.get(label, label)
+            if track_label not in detections_by_type:
+                detections_by_type[track_label] = []
 
             # centroid is used for other things downstream
             centroid_x = int((obj[2][0] + obj[2][2]) / 2.0)
@@ -557,7 +607,7 @@ class NorfairTracker(ObjectTracker):
 
             detection = Detection(
                 points=points,
-                label=label,
+                label=track_label,
                 # TODO: stationary objects won't have embeddings
                 embedding=embedding,
                 data={
@@ -571,7 +621,7 @@ class NorfairTracker(ObjectTracker):
                     "centroid": (centroid_x, centroid_y),
                 },
             )
-            detections_by_type[label].append(detection)
+            detections_by_type[track_label].append(detection)
 
         coord_transformations = None
 
@@ -629,12 +679,19 @@ class NorfairTracker(ObjectTracker):
                 "estimate": estimate,
                 "estimate_velocity": t.estimate_velocity,
             }
-            active_ids.append(str(t.global_id))
-            if str(t.global_id) not in self.track_id_map:
-                self.register(str(t.global_id), new_obj)
+            tid = str(t.global_id)
+            active_ids.append(tid)
+            if tid not in self.track_id_map:
+                new_obj["label"] = self._resolve_track_label(
+                    tid,
+                    new_obj["label"],
+                    float(new_obj.get("score") or 0.0),
+                    past_detections=getattr(t, "past_detections", None),
+                )
+                self.register(tid, new_obj)
             # if there wasn't a detection in this frame, increment disappeared
             elif t.last_detection.data["frame_time"] != frame_time:
-                id = self.track_id_map[str(t.global_id)]
+                id = self.track_id_map[tid]
                 self.disappeared[id] += 1
                 # sometimes the estimate gets way off
                 # only update if the upper left corner is actually upper left
@@ -642,9 +699,14 @@ class NorfairTracker(ObjectTracker):
                     self.tracked_objects[id]["estimate"] = new_obj["estimate"]
             # else update it
             else:
+                new_obj["label"] = self._resolve_track_label(
+                    tid,
+                    new_obj["label"],
+                    float(new_obj.get("score") or 0.0),
+                )
                 thresholds = get_stationary_threshold(new_obj["label"])
                 self.update(
-                    str(t.global_id),
+                    tid,
                     new_obj,
                     thresholds,
                     yuv_frame if thresholds.motion_classifier_enabled else None,
