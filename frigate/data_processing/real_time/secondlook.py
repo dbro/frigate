@@ -86,7 +86,9 @@ class SecondlookProcessor(DeferredRealtimeProcessorApi):
             min_score=sl.model.min_score,
             nms_threshold=sl.model.nms_threshold,
             max_detections=sl.model.max_detections,
-            nms_class_groups=sl.model.nms_class_groups,
+            nms_class_groups=(
+                sl.model.nms_class_groups or config.objects.track_class_groups
+            ),
         )
         self._tracks: dict[str, TrackSecondlookState] = {}
         # model_id stays the basename (display label, older rows); model_md5
