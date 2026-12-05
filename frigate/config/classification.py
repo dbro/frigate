@@ -738,6 +738,11 @@ class SecondlookConfig(FrigateBaseModel):
         description="Deposit as False negative when factor is above this and primary alone stayed under threshold.",
         gt=0.0,
     )
+    reverse_norfair: bool = Field(
+        default=False,
+        title="Reverse Norfair discovery timing",
+        description="Buffer recent detect frames and run backward Norfair tracking when idle to estimate pre-detection discovery delay.",
+    )
 
 
 class CameraSecondlookConfig(FrigateBaseModel):

@@ -148,12 +148,18 @@ class SecondlookProcessor(DeferredRealtimeProcessorApi):
         self, camera: str, frame_time: float, yuv_frame: np.ndarray
     ) -> None:
         """Buffer a camera frame for retrospective Reverse Norfair lookback."""
-        if not self.model.available or self.model.mock:
+        if (
+            not self.sl_config.reverse_norfair
+            or not self.model.available
+            or self.model.mock
+        ):
             return
         self._frame_ring.push_yuv(camera, frame_time, yuv_frame)
 
     def record_track_seed(self, obj_data: dict[str, Any]) -> None:
         """Remember the earliest forward detection box/time for a tracked object."""
+        if not self.sl_config.reverse_norfair:
+            return
         object_id = obj_data.get("id")
         camera = obj_data.get("camera")
         label = obj_data.get("label")
@@ -189,7 +195,12 @@ class SecondlookProcessor(DeferredRealtimeProcessorApi):
         detection_ids: list[str],
     ) -> bool:
         """Enqueue a low-priority Reverse Norfair walk for a new review segment."""
-        if not self.model.available or self.model.mock or not detection_ids:
+        if (
+            not self.sl_config.reverse_norfair
+            or not self.model.available
+            or self.model.mock
+            or not detection_ids
+        ):
             return False
 
         best_seed: dict[str, Any] | None = None
