@@ -234,7 +234,8 @@ class NorfairTracker(ObjectTracker):
         self._track_group_by_label: dict[str, str] = {}
         raw_groups = getattr(self.camera_config.objects, "track_class_groups", None) or []
         for idx, group in enumerate(raw_groups):
-            cleaned = [str(lbl).strip() for lbl in group if str(lbl).strip()]
+            items = [group] if isinstance(group, str) else group
+            cleaned = [str(lbl).strip() for lbl in items if str(lbl).strip()]
             if len(cleaned) < 2:
                 continue
             group_key = f"__group__:{idx}"

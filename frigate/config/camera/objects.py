@@ -139,10 +139,10 @@ class ObjectConfig(FrigateBaseModel):
         title="Objects to track",
         description="List of object labels to track for all cameras; can be overridden per-camera.",
     )
-    track_class_groups: list[list[str]] = Field(
+    track_class_groups: list[str | list[str]] = Field(
         default_factory=list,
         title="Track class groups",
-        description="Groups of mutually exclusive labels (e.g. [['dog', 'cat']]) that Norfair tracks together as one object to prevent class flickering from splitting tracks. The reported label is chosen by cumulative detection score.",
+        description="Groups of mutually exclusive labels (e.g. ['person', ['dog', 'cat']]) that Norfair tracks together as one object and Secondlook uses for NMS grouping. A single class name puts that class in its own NMS group.",
     )
     filters: dict[str, FilterConfig] = Field(
         default_factory=dict,
